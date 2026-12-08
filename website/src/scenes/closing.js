@@ -86,16 +86,21 @@ export function init(ctx) {
   // ------------------------------------------------------------ the fix: route ride (k 0..1), rise (k 1..2)
   const s = { k: 0 };
   const fixScale = () => Math.max(1, Math.min(2.6, (34 * unitPx()) / 16));
+  // per frame: the mark's matrix from geom's cache (measured once per refresh), not a layout read
+  const dotAt = ctx.geom.svgMapper(mark, stage);
   traveler.follow(() => {
     if (s.k <= 0) return null;
     const p = s.k <= 1 ? polyAt(RIDE, s.k) : polyAt(RISE, s.k - 1);
-    return toScreen(p[0], p[1]);
+    return dotAt(p[0], p[1]);
   });
 
   const split = fx.split(nameText, { type: 'chars', mask: 'chars' });
+  // condensed letters widening into the centred wordmark (see fx.kinetic)
+  const kin = fx.kinetic(split.chars, { from: ctx.tokens.text.wdthFrom, to: 100, weight: 900, align: 'center' });
   gsap.set(pinPath, { drawSVG: '0% 0%' });
   gsap.set(routeReveal, { drawSVG: '100% 100%' });
-  gsap.set(split.chars, { yPercent: ctx.tokens.text.yFrom, '--wdth': ctx.tokens.text.wdthFrom });
+  gsap.set(split.chars, { yPercent: ctx.tokens.text.yFrom, ...kin.from });
+  kin.reflow();
   gsap.set(tagline, { opacity: 0, y: 12 });
 
   // The pin outline redraws while the stage scrolls in, so the approach is never an empty map:
@@ -120,8 +125,8 @@ export function init(ctx) {
     .timeline({ paused: true })
     .fromTo(
       split.chars,
-      { yPercent: ctx.tokens.text.yFrom, '--wdth': ctx.tokens.text.wdthFrom },
-      { yPercent: 0, '--wdth': 100, duration: 0.8, stagger: 0.03, ease: 'expo.out', immediateRender: false },
+      { yPercent: ctx.tokens.text.yFrom, ...kin.from },
+      { yPercent: 0, ...kin.to, duration: 0.8, stagger: 0.03, ease: 'expo.out', immediateRender: false },
     );
   punch(0.6, nameIn);
 

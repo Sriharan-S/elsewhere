@@ -16,6 +16,8 @@ export function init(ctx) {
   const frame = root.querySelector('.ms-frame');
   const layers = [...root.querySelectorAll('.ms-layer')];
   const plane = root.querySelector('.ms-plane');
+  const flatRoads = [...root.querySelectorAll('.ms-road:not(.ms-road--plane)')];
+  const planeRoad = root.querySelector('.ms-road--plane');
   const bldgs = [...root.querySelectorAll('.ms-b')];
   const edge = root.querySelector('.ms-edge');
   const strip = root.querySelector('.ms-strip');
@@ -120,8 +122,12 @@ export function init(ctx) {
     const den = Math.cos(th) * P + ys * Math.sin(th);
     const v = den > 1 ? (ys * P) / den : ys > 0 ? 1e6 : -1e6;
     const rp = clamp01((v + 1.4 * G.S) / (2.8 * G.S));
-    if (Math.abs(r - lastR) > 0.0005) frame.style.setProperty('--ms-reveal', (lastR = r).toFixed(4));
-    if (Math.abs(rp - lastRp) > 0.0005) frame.style.setProperty('--ms-reveal-p', (lastRp = rp).toFixed(4));
+    // set on the road spans themselves: on the frame, every change would restyle all five maps under it
+    if (Math.abs(r - lastR) > 0.0005) {
+      const v = (lastR = r).toFixed(4);
+      for (const el of flatRoads) el.style.setProperty('--ms-reveal', v);
+    }
+    if (Math.abs(rp - lastRp) > 0.0005 && planeRoad) planeRoad.style.setProperty('--ms-reveal-p', (lastRp = rp).toFixed(4));
   }
 
   // ------------------------------------------------------------ the split-flap label
@@ -140,6 +146,15 @@ export function init(ctx) {
     );
   }
 
+  // style writes go through here: nothing is touched unless its value changed
+  const wrote = new Map();
+  function put(el, prop, v) {
+    let m = wrote.get(el);
+    if (!m) wrote.set(el, (m = {}));
+    if (m[prop] === v) return;
+    m[prop] = v;
+    el.style[prop] = v;
+  }
   function render() {
     // the active wipe's edge rides the cut
     let ex = null;
@@ -147,19 +162,20 @@ export function init(ctx) {
     wipes.forEach((w, i) => {
       // a finished wipe snaps to exactly inset(0) and the style under it is hidden (no sliver at the edge)
       const v = w.v < 0.5 ? 0 : w.v > 99.5 ? 100 : w.v;
-      layers[i + 1].style.clipPath = `inset(0% 0% 0% ${v.toFixed(3)}%)`;
-      layers[i].style.visibility = v === 0 ? 'hidden' : '';
+      put(layers[i + 1], 'clipPath', `inset(0% 0% 0% ${v.toFixed(3)}%)`);
+      put(layers[i], 'visibility', v === 0 ? 'hidden' : '');
       if (v > 0 && v < 100) ex = v;
       if (w.v < 50) idx = i + 1;
     });
-    if (ex === null) edge.style.opacity = '0';
+    if (ex === null) put(edge, 'opacity', '0');
     else {
       // the bone edge fades out as the cut reaches either side of the frame, so none is left behind
-      edge.style.opacity = Math.min(1, Math.min(ex, 100 - ex) / 6).toFixed(3);
-      edge.style.transform = `translateX(${((ex / 100) * G.S).toFixed(1)}px)`;
+      put(edge, 'opacity', Math.min(1, Math.min(ex, 100 - ex) / 6).toFixed(3));
+      put(edge, 'transform', `translateX(${((ex / 100) * G.S).toFixed(1)}px)`);
     }
     flapTo(idx);
-    plane.style.setProperty('--tilt', `${S.tilt.toFixed(2)}deg`);
+    // the tilt as a plain transform (a custom property here would restyle the map and every prism)
+    put(plane, 'transform', `rotateX(${S.tilt.toFixed(2)}deg)`);
     syncRoad();
   }
 

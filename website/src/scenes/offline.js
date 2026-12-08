@@ -200,27 +200,48 @@ export function init(ctx) {
 
   // ------------------------------------------------------------ state + render
   const S = { u: 0, z: 0, d: [0, 0, 0, 0], lab: [0, 0, 0, 0], run: 0, mapO: 1 };
+  // Writes go through put(): an element is only touched when one of its values changed (most of the
+  // route cells sit at 0 or 1 on any given frame).
+  const wrote = new WeakMap();
+  function put(el, key, v, write) {
+    let m = wrote.get(el);
+    if (!m) wrote.set(el, (m = {}));
+    if (m[key] === v) return;
+    m[key] = v;
+    write(el, v);
+  }
+  const wStyle = (prop) => (el, v) => (el.style[prop] = v);
+  const SET = {
+    transform: (el, v) => el.setAttribute('transform', v),
+    scale: (el, v) => el.style.setProperty('--s', v),
+    height: (el, v) => el.setAttribute('height', v),
+    dash: wStyle('strokeDasharray'),
+    vis: wStyle('visibility'),
+    opacity: wStyle('opacity'),
+    fillO: wStyle('fillOpacity'),
+    strokeO: wStyle('strokeOpacity'),
+  };
   function render() {
     const { hx, hy, s0, s1, sOut } = L;
     const sDive = s0 * Math.pow(s1 / s0, S.u);
     const s = lerp(sDive, sOut, S.z);
-    geo.setAttribute('transform', `translate(${hx.toFixed(2)} ${hy.toFixed(2)}) scale(${s.toFixed(4)})`);
-    geo.style.setProperty('--s', s.toFixed(4));
+    put(geo, 'transform', `translate(${hx.toFixed(2)} ${hy.toFixed(2)}) scale(${s.toFixed(4)})`, SET.transform);
+    put(geo, 'scale', s.toFixed(4), SET.scale);
     for (let i = 0; i < 4; i++) {
       const len = per[i];
-      polys[i].style.strokeDasharray = `${(len * S.d[i]).toFixed(2)} ${(len + 2).toFixed(2)}`;
-      polys[i].style.visibility = S.d[i] > 0.001 ? '' : 'hidden';
-      labels[i].style.opacity = S.lab[i].toFixed(3);
+      put(polys[i], 'dash', `${(len * S.d[i]).toFixed(2)} ${(len + 2).toFixed(2)}`, SET.dash);
+      put(polys[i], 'vis', S.d[i] > 0.001 ? '' : 'hidden', SET.vis);
+      put(labels[i], 'opacity', S.lab[i].toFixed(3), SET.opacity);
     }
     const cl = corridor.__len || 1;
-    corridor.style.strokeDasharray = `${(cl * S.run).toFixed(2)} ${(cl + 40).toFixed(2)}`;
-    corridor.style.visibility = S.run > 0.001 ? '' : 'hidden';
+    put(corridor, 'dash', `${(cl * S.run).toFixed(2)} ${(cl + 40).toFixed(2)}`, SET.dash);
+    put(corridor, 'vis', S.run > 0.001 ? '' : 'hidden', SET.vis);
     for (const rt of routeTiles) {
       const k = (S.run - rt.t) / 0.07;
       // prints like the city: the streets fill the cell top to bottom with one flash
-      rt.el.style.fillOpacity = k <= 0 || k >= 1 ? 0 : (0.16 * (1 - k)).toFixed(3);
-      rt.el.style.strokeOpacity = k <= 0 ? 0 : 1;
-      rt.clip.setAttribute('height', (TILE * clamp(k, 0, 1)).toFixed(2));
+      put(rt.el, 'fillO', k <= 0 || k >= 1 ? '0' : (0.16 * (1 - k)).toFixed(3), SET.fillO);
+      put(rt.el, 'strokeO', k <= 0 ? '0' : '1', SET.strokeO);
+      put(rt.clip, 'height', (TILE * clamp(k, 0, 1)).toFixed(2), SET.height);
     }
   }
 

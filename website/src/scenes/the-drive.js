@@ -4,7 +4,13 @@
 // The thread drops into a real OSRM route on a real OSM road network; the traveler drives it with your
 // scroll as the throttle at one steady speed (like the app: 48 km/h, then 0 when parked), true compass
 // bearing, live lat/lng in the top-bar HUD, a quickTo chase cam with a small lean, and the headline riding
-// a smoothed rail just above the road on a textPath (desktop), its sub line hanging under it.
+// a smoothed rail just above the road (desktop), its sub line hanging under it.
+//
+// What is drawn when (this scene used to redraw its whole map every frame):
+//   .drive__roads  the road network: its own layer, drawn once, only ever moved by the cam
+//   .drive__trail  the driven line: the one thing redrawn each frame, alone in its layer
+//   .drive__live   the dashed planned route, the marks and the thread's legs: redrawn only when they change
+//   .drive__words  the road headline: HTML letters placed along the road with transforms, never redrawn
 //
 // SHARED API (ctx.shared.get('drive')), for still-driving:
 //   tl        the pinned 0..1 timeline. Labels: roads 0, go .08, chips .10/.25/.40, close .55, arrive .82, parked .96
@@ -20,6 +26,8 @@
 // from .96), the destination pin filling orange with two ripples (~.92), fading its own copy and dropping
 // the road headline at .55. still-driving owns: its phone, its copy, the PARKED slam.
 import './the-drive.css';
+import { dashReveal } from '../lib/thread.js';
+import * as geom from '../lib/geom.js';
 
 // Real OSRM driving route (Chennai Central -> T. Nagar -> Guindy -> Tambaram, 33.66 km), Douglas-Peucker to 120 points,
 // projected and rotated so start -> end runs +x; 3600 route units from start to end (about 6.97 m per unit).
@@ -173,14 +181,20 @@ export function init(ctx) {
   const geos = qa('.drive__geo');
   const routePath = q('#drive-route');
   const planned = q('.drive__planned');
-  const plannedReveal = q('.drive__planned-reveal');
+  const trailSvg = q('.drive__trail');
   const driven = q('.drive__driven');
   const textEl = q('.drive__road-h');
-  const textPath = textEl.querySelector('textPath');
-  const textLine = q('#drive-textline');
   const subEl = q('.drive__road-sub');
-  const subPath = subEl?.querySelector('textPath');
-  const subLine = q('#drive-subline');
+  // the road headline's letters: one absolutely placed span each, moved by render()
+  const TEXT = textEl.textContent;
+  textEl.textContent = '';
+  const chars = [...TEXT].map((c) => {
+    const el = document.createElement('span');
+    el.className = 'drive__road-ch';
+    el.textContent = c;
+    textEl.appendChild(el);
+    return { el, a: 0, t: '', o: '' };
+  });
   const startMark = q('.drive__start');
   const stopMarks = qa('.drive__stop');
   const dest = q('.drive__dest');
@@ -253,6 +267,13 @@ export function init(ctx) {
   const MAX_SAG = 0.03; // sagitta / chord: at most ~13 degrees of turn across the whole line
   let textLen = 700; // the headline's advance at rest, in route units (measured in layout)
   let headFs = 60; // headline font size, px
+  let subFs = 18; // its sub line's font size, px
+  let baseY = 48; // baseline of a headline letter below the top of its box, px
+  let subBaseY = 14;
+  const squeeze = fx.wdthRatio(62, 85, 850); // the condensed cut the headline rises in
+  let subT = '';
+  let subO = '';
+  let plannedKey = null; // what the planned route was last drawn with (renderPlanned)
 
   function layout() {
     const W = Math.max(1, stage.clientWidth);
@@ -268,15 +289,16 @@ export function init(ctx) {
     m[5] = y0 - (m[1] * sx + m[3] * sy);
     Object.assign(L, { W, H, k, fx: fxp, y0, m, mobile, yPark: (mobile ? MOBILE_PARK_Y : focus.y) * H });
 
-    for (const svg of [roadsSvg, live]) {
+    for (const svg of [roadsSvg, trailSvg, live]) {
       svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
       svg.setAttribute('preserveAspectRatio', 'none');
     }
     for (const g of geos) g.setAttribute('transform', `matrix(${m.map((v) => +v.toFixed(5)).join(' ')})`);
     const w = ctx.isPhone() ? 1.5 : 2;
     planned.style.strokeWidth = w / k;
-    planned.setAttribute('stroke-dasharray', `${(2.7 * w) / k} ${(2.2 * w) / k}`);
-    plannedReveal.style.strokeWidth = (w + 8) / k;
+    L.dashA = (2.7 * w) / k;
+    L.dashB = (2.2 * w) / k;
+    plannedKey = null;
     driven.style.strokeWidth = (w + 0.75) / k;
     // marks live in local px, upright
     const place = (el, [x, y]) => {
@@ -290,8 +312,9 @@ export function init(ctx) {
     // the road headline (desktop only): rail + measured length; the per-frame curve is built in render()
     if (!mobile) {
       headFs = Math.min(110, Math.max(32, W * (W < 1100 ? 0.042 : 0.046)));
-      textEl.style.fontSize = `${headFs / k}px`;
-      if (subEl) subEl.style.fontSize = `${(parseFloat(getComputedStyle(sub).fontSize) || 18) / k}px`;
+      subFs = parseFloat(getComputedStyle(sub).fontSize) || 18;
+      textEl.style.fontSize = `${headFs}px`;
+      if (subEl) subEl.style.fontSize = `${subFs}px`;
       const n = Math.ceil(M.P.total / textStep) + 1;
       const raw = [];
       for (let i = 0; i < n; i++) raw.push(M.P.at(i / (n - 1)));
@@ -300,10 +323,35 @@ export function init(ctx) {
       const cum = new Float32Array(n);
       for (let i = 1; i < n; i++) cum[i] = cum[i - 1] + Math.hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]);
       rail = { xs, ys, cum, n };
-      // the headline's length at rest (wdth 85), with the knockout it is drawn with
-      textEl.style.setProperty('--wdth', '85');
-      textLine.setAttribute('d', 'M0 0H100000');
-      textLen = textEl.getComputedTextLength() || textLen;
+      // every letter's advance and the baseline, measured at rest (untransformed), once per layout
+      const base = (el) => {
+        const probe = document.createElement('span');
+        probe.style.cssText = 'display:inline-block;width:0;height:0';
+        el.appendChild(probe);
+        const y = probe.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        probe.remove();
+        return y;
+      };
+      let sum = 0;
+      for (const c of chars) {
+        c.el.style.transform = 'none';
+        c.t = '';
+      }
+      for (const c of chars) {
+        c.a = c.el.getBoundingClientRect().width;
+        sum += c.a;
+      }
+      if (sum > 0) {
+        baseY = base(chars[0].el);
+        for (const c of chars) c.el.style.transformOrigin = `${(c.a / 2).toFixed(2)}px ${baseY.toFixed(2)}px`;
+        textLen = sum / k;
+      }
+      if (subEl) {
+        subEl.style.transform = 'none';
+        subT = '';
+        subBaseY = base(subEl);
+        subEl.style.transformOrigin = `0px ${subBaseY.toFixed(2)}px`;
+      }
     }
   }
 
@@ -382,33 +430,21 @@ export function init(ctx) {
       );
     },
   });
-  const segMask = live.querySelector(`#${seg.id}-m`);
   const baseRebuild = seg.rebuild;
   seg.rebuild = () => {
     layout();
     baseRebuild();
-    // the route is wider than 3 viewports: open the reveal mask up
-    segMask?.setAttribute('x', -2e4);
-    segMask?.setAttribute('y', -2e4);
-    segMask?.setAttribute('width', 4e4);
-    segMask?.setAttribute('height', 4e4);
   };
   seg.rebuild();
   const eFrac = () => clamp01(L.y0 / (seg.length || 1));
   const xFrac = () => clamp01((L.y0 + RL * L.k) / (seg.length || 1));
 
-  // ---------------------------------------------------------------- road headline chars (tspans on the textPath)
-  const TEXT = textPath.textContent;
-  textPath.textContent = '';
-  const tsp = [...TEXT].map((c) => {
-    const t = document.createElementNS('http://www.w3.org/2000/svg', 'tspan');
-    t.textContent = c;
-    textPath.appendChild(t);
-    return t;
-  });
+  // ---------------------------------------------------------------- road headline: each letter falls off on its own
   const rnd = gsap.utils.random;
-  const fallDelay = tsp.map(() => rnd(0, 0.45));
-  const fallRot = tsp.map(() => rnd(-38, 38));
+  const fallDelay = chars.map(() => rnd(0, 0.45));
+  const fallRot = chars.map(() => rnd(-38, 38));
+  const easeIn = gsap.parseEase('expo.out');
+  const easeFall = gsap.parseEase('power2.in');
 
   // ---------------------------------------------------------------- the pinned timeline
   const pin = ctx.pinTimeline({ stage, vh: PIN_VH, mobileVh: PIN_VH_MOBILE, scrub: 1.0, snap: false, invalidate: false });
@@ -422,18 +458,11 @@ export function init(ctx) {
   modes[0].prepend(pill);
   pill.classList.add('is-off');
 
-  // roads by hierarchy: water + arterials, then collectors, then hairlines; staggered by length tier
-  const roadEls = qa('.drive__roads path');
-  const order = { water: 0, runway: 0, art: 0, col: 1, min: 2 };
-  const kind = (p) => (p.classList.contains('drive__water') ? 'water' : p.classList.contains('drive__runway') ? 'runway' : p.classList.contains('drive__r--art') ? 'art' : p.classList.contains('drive__r--col') ? 'col' : 'min');
-  // ...while the stage scrolls in, so the map is already there when the stage's top edge arrives
+  // The road network fades in while the stage scrolls in, so the map is already there when the stage's
+  // top edge arrives. It fades as one layer (an opacity the compositor applies): fading each road on its
+  // own redrew the whole network on every frame of the approach.
   const roadsIn = ctx.scrubTimeline({ trigger: stage, start: 'top bottom', end: 'top 20%', scrub: 0.6, invalidate: false });
-  roadEls.forEach((p) => {
-    const c = order[kind(p)];
-    const tier = +p.dataset.tier || 0;
-    const at = 0.04 + c * 0.17 + (tier - c) * 0.06;
-    roadsIn.fromTo(p, { opacity: 0 }, { opacity: 1, duration: 0.2, ease: 'power1.out' }, Math.max(0, at));
-  });
+  roadsIn.fromTo(roadsSvg, { opacity: 0 }, { opacity: 1, duration: 0.62, ease: 'power1.out' }, 0.04);
   // the thread keeps drawing: the dashed planned route runs out ahead of the start ring
   tl.fromTo(S, { planned: 0 }, { planned: 1, duration: T(0.07), ease: 'power1.in', onUpdate: renderPlanned, immediateRender: false }, T(0.008));
   // marks pop by attribute (GSAP's svgOrigin on these nested, re-placed groups bakes in a stray offset)
@@ -496,9 +525,23 @@ export function init(ctx) {
   setOrigin();
 
   // ---------------------------------------------------------------- render
+  // the dashed planned route draws itself through its own dash pattern (no mask), see thread.js
   function renderPlanned() {
-    plannedReveal.style.strokeDasharray = `${(S.planned * RL).toFixed(1)} ${(RL + 200).toFixed(0)}`;
+    const on = S.planned > 0.0005;
+    const dash = on ? dashReveal(L.dashA, L.dashB, S.planned * RL, RL) : '';
+    const key = on ? dash : 'off';
+    if (key === plannedKey) return;
+    plannedKey = key;
+    planned.style.visibility = on ? '' : 'hidden';
+    if (on) planned.setAttribute('stroke-dasharray', dash);
   }
+  // readouts are written only when their text changes
+  const shown = {};
+  const put = (el, key, v) => {
+    if (shown[key] === v) return;
+    shown[key] = v;
+    el.textContent = v;
+  };
 
   const sAtU = (u) => (u <= U_GO ? 0 : u >= U_TIP ? 1 : M.sAtTau((u - U_GO) / (U_TIP - U_GO)));
   let etaLock = 0;
@@ -537,6 +580,7 @@ export function init(ctx) {
     traveler.chevronMode(on);
   }
 
+  const arcT = new Float32Array(17);
   function render() {
     const u = S.u;
     const s = sAtU(u);
@@ -545,23 +589,35 @@ export function init(ctx) {
     const kmh = u <= U_GO || s >= 1 ? 0 : AVG_KMH;
     S.kmh = kmh;
 
-    // driven line (solid) over the dashed planned road
+    // driven line (solid) with the dashed planned road over it (same colour: reads as solid over dashed)
     const dl = (s * RL).toFixed(1);
-    driven.style.strokeDasharray = `${dl} ${(RL + 200).toFixed(0)}`;
-    ovDriven.style.strokeDasharray = `${dl} ${(RL + 200).toFixed(0)}`;
+    if (dl !== shown.dl) {
+      shown.dl = dl;
+      const dash = `${dl} ${(RL + 200).toFixed(0)}`;
+      driven.style.strokeDasharray = dash;
+      ovDriven.style.strokeDasharray = dash;
+    }
     const p = M.P.at(s);
-    ovDot.setAttribute('cx', p.x.toFixed(1));
-    ovDot.setAttribute('cy', p.y.toFixed(1));
+    const ox = p.x.toFixed(1);
+    const oy = p.y.toFixed(1);
+    if (ox !== shown.ox || oy !== shown.oy) {
+      shown.ox = ox;
+      shown.oy = oy;
+      ovDot.setAttribute('cx', ox);
+      ovDot.setAttribute('cy', oy);
+    }
 
     // readouts
-    numEl.textContent = String(kmh);
+    put(numEl, 'kmh', String(kmh));
     const brg = Math.round(M.bearing[i]) % 360;
-    brgEl.textContent = `${pad(brg, 3)}°`;
-    needle.style.setProperty('--brg', `${M.bearing[i].toFixed(1)}deg`);
+    put(brgEl, 'brg', `${pad(brg, 3)}°`);
+    const brgDeg = `${M.bearing[i].toFixed(1)}deg`;
+    if (brgDeg !== shown.needle) needle.style.setProperty('--brg', (shown.needle = brgDeg));
     // ETA and LEFT read the same fraction, so they always agree (42 min over 33.6 km)
     const rem = DUR_MIN * 60 * (1 - s);
-    if (performance.now() > etaLock) etaEl.textContent = `${pad(rem / 3600)}:${pad((rem % 3600) / 60)}:${pad(rem % 60)}`;
-    distEl.textContent = `${(DISTANCE_KM * (1 - s)).toFixed(1)} km`;
+    if (performance.now() > etaLock) put(etaEl, 'eta', `${pad(rem / 3600)}:${pad((rem % 3600) / 60)}:${pad(rem % 60)}`);
+    else shown.eta = null; // a scramble owns the text for a moment
+    put(distEl, 'dist', `${(DISTANCE_KM * (1 - s)).toFixed(1)} km`);
     stopMarks.forEach((m, j) => m.classList.toggle('is-passed', s >= stopU[j].s));
     setMode(u >= LABELS.chip3 ? 2 : u >= LABELS.chip2 ? 1 : u >= LABELS.chip1 ? 0 : -1);
 
@@ -582,38 +638,94 @@ export function init(ctx) {
       const j = Math.min(rail.n - 1, (s * M.P.total) / textStep);
       const j0 = Math.floor(j);
       const arc = lerp(rail.cum[j0], rail.cum[Math.min(rail.n - 1, j0 + 1)], j - j0);
-      const fsU = parseFloat(textEl.style.fontSize) || 60;
+      const fsU = headFs / L.k; // the font size in route units
       // the curve starts just ahead of the car and is lifted 0.7em off the road; it runs on past the
-      // text's end so the falling glyphs always have path under them
+      // text's end so the falling letters always have path under them
       const cv = headCurve(arc + 46 / L.k);
       const lift = fsU * 0.7;
-      const lp = (pt, d) => `${(pt[0] + cv.nx * d).toFixed(1)} ${(pt[1] + cv.ny * d).toFixed(1)}`;
+      // this frame's baseline in local px: a quadratic A, Q, B, then straight on past B
+      const lp = (pt, d) => toLocal(pt[0] + cv.nx * d, pt[1] + cv.ny * d);
+      const A = lp(cv.A, lift);
+      const Q = lp(cv.Q, lift);
+      const B = lp(cv.B, lift);
       const ext = [cv.B[0] + cv.ux * textLen * 0.3, cv.B[1] + cv.uy * textLen * 0.3];
-      textLine.setAttribute('d', `M${lp(cv.A, lift)}Q${lp(cv.Q, lift)} ${lp(cv.B, lift)}L${lp(ext, lift)}`);
-      if (subLine) {
-        // the sub line hangs under the road at the headline's start, on the same tilt
-        const drop = -(24 / L.k + (parseFloat(subEl.style.fontSize) || 18) * 0.85);
-        subLine.setAttribute('d', `M${lp(cv.A, drop)}L${lp(ext, drop)}`);
+      // arc-length table over the quadratic (it is nearly straight: 16 chords are plenty)
+      const STEPS = 16;
+      let qx = A[0];
+      let qy = A[1];
+      arcT[0] = 0;
+      for (let k = 1; k <= STEPS; k++) {
+        const t = k / STEPS;
+        const v = 1 - t;
+        const x = v * v * A[0] + 2 * v * t * Q[0] + t * t * B[0];
+        const y = v * v * A[1] + 2 * v * t * Q[1] + t * t * B[1];
+        arcT[k] = arcT[k - 1] + Math.hypot(x - qx, y - qy);
+        qx = x;
+        qy = y;
       }
+      const curveLen = arcT[STEPS];
+      const [edx, edy] = dirLocal(cv.ux, cv.uy);
+      const eLen = Math.hypot(edx, edy) || 1;
+      const eAng = (Math.atan2(edy, edx) * 180) / Math.PI;
       // the headline rises onto the road while the stage scrolls in, so it is set before the drive starts
       const tin = Math.max(S.pre, clamp01((u - 0.012) / 0.07));
       const tout = clamp01((u - LABELS.close) / 0.06);
-      textEl.style.setProperty('--wdth', lerp(62, 85, gsap.parseEase('expo.out')(clamp01(tin * 1.4))).toFixed(1));
-      let prev = 0;
-      const n = tsp.length;
+      // condensed while it rises, widening to its rest width (the wdth axis, as a horizontal scale)
+      const kx = lerp(squeeze, 1, easeIn(clamp01(tin * 1.4)));
+      const n = chars.length;
+      let run = 0;
+      let seg16 = 1;
       for (let c = 0; c < n; c++) {
-        const ein = gsap.parseEase('expo.out')(clamp01((tin - (c / n) * 0.55) / 0.45));
-        const eo = gsap.parseEase('power2.in')(clamp01((tout - fallDelay[c]) / 0.55));
-        const off = (1 - ein) * fsU * 0.9 + eo * fsU * 1.3;
-        tsp[c].setAttribute('dy', (off - prev).toFixed(2));
-        tsp[c].setAttribute('rotate', (eo * fallRot[c]).toFixed(1));
-        const o = (ein * (1 - eo)).toFixed(3);
-        tsp[c].style.fillOpacity = o;
-        tsp[c].style.strokeOpacity = o; // the ink knockout comes and goes with the glyph
-        prev = off;
+        const ch = chars[c];
+        const ein = easeIn(clamp01((tin - (c / n) * 0.55) / 0.45));
+        const eo = easeFall(clamp01((tout - fallDelay[c]) / 0.55));
+        const o = (ein * (1 - eo)).toFixed(2);
+        if (o !== ch.o) ch.el.style.opacity = ch.o = o;
+        const adv = ch.a * kx;
+        const mid = run + adv / 2;
+        run += adv;
+        if (o === '0.00') continue; // not drawn: leave its transform alone
+        let px;
+        let py;
+        let ang;
+        if (mid >= curveLen) {
+          // past B: straight on
+          const d = mid - curveLen;
+          px = B[0] + (edx / eLen) * d;
+          py = B[1] + (edy / eLen) * d;
+          ang = eAng;
+        } else {
+          while (seg16 < STEPS && arcT[seg16] < mid) seg16++;
+          const t0 = (seg16 - 1) / STEPS;
+          const f = (mid - arcT[seg16 - 1]) / (arcT[seg16] - arcT[seg16 - 1] || 1);
+          const t = t0 + f / STEPS;
+          const v = 1 - t;
+          px = v * v * A[0] + 2 * v * t * Q[0] + t * t * B[0];
+          py = v * v * A[1] + 2 * v * t * Q[1] + t * t * B[1];
+          // the tangent of the quadratic
+          const tx = 2 * v * (Q[0] - A[0]) + 2 * t * (B[0] - Q[0]);
+          const ty = 2 * v * (Q[1] - A[1]) + 2 * t * (B[1] - Q[1]);
+          ang = (Math.atan2(ty, tx) * 180) / Math.PI;
+        }
+        const off = (1 - ein) * headFs * 0.9 + eo * headFs * 1.3;
+        const tr =
+          `translate(${(px - ch.a / 2).toFixed(1)}px,${(py - baseY).toFixed(1)}px) rotate(${(ang + eo * fallRot[c]).toFixed(2)}deg)` +
+          (off > 0.05 ? ` translateY(${off.toFixed(1)}px)` : '') +
+          (kx < 0.999 ? ` scaleX(${kx.toFixed(3)})` : '');
+        if (tr !== ch.t) ch.el.style.transform = ch.t = tr;
       }
-      // the sub fades up once the headline has risen and leaves with it
-      if (subEl) subEl.style.opacity = (clamp01((tin - 0.55) / 0.45) * (1 - clamp01(tout / 0.4))).toFixed(3);
+      if (subEl) {
+        // the sub line hangs under the road at the headline's start, on the same tilt; it fades up once
+        // the headline has risen and leaves with it
+        const so = (clamp01((tin - 0.55) / 0.45) * (1 - clamp01(tout / 0.4))).toFixed(2);
+        if (so !== subO) subEl.style.opacity = subO = so;
+        if (so !== '0.00') {
+          const drop = -(24 / L.k + (subFs / L.k) * 0.85);
+          const S0 = lp(cv.A, drop);
+          const st = `translate(${S0[0].toFixed(1)}px,${(S0[1] - subBaseY).toFixed(1)}px) rotate(${eAng.toFixed(2)}deg)`;
+          if (st !== subT) subEl.style.transform = subT = st;
+        }
+      }
     }
 
     // top-bar HUD: real coordinates along the real road
@@ -638,9 +750,10 @@ export function init(ctx) {
 
   // ---------------------------------------------------------------- lead-in and exit (unpinned scroll around the pin)
   const lead = () => {
-    const top = stage.getBoundingClientRect().top;
-    seg.progress = eFrac() * clamp01((0.6 * window.innerHeight - top) / (L.y0 || 1));
-    const pre = clamp01((0.6 * window.innerHeight - top) / (0.45 * window.innerHeight));
+    const top = geom.viewTop(stage);
+    const vh = geom.vh();
+    seg.progress = eFrac() * clamp01((0.6 * vh - top) / (L.y0 || 1));
+    const pre = clamp01((0.6 * vh - top) / (0.45 * vh));
     if (pre !== S.pre) {
       S.pre = pre;
       if (S.u === 0) render();
@@ -698,11 +811,17 @@ export function init(ctx) {
     const [x, y] = toLocal(...END);
     return [x, y + PIN_LIFT];
   };
-  const toScreen = (x, y) => {
-    const m = live.getScreenCTM();
-    return m ? { x: m.a * x + m.c * y + m.e, y: m.b * x + m.d * y + m.f } : { x: -99, y: -99 };
-  };
   const leanDeg = () => gsap.getProperty(leanEl, 'rotation') || 0;
+  // local px -> viewport px, from what the cam and the lean are set to right now (the lean turns about
+  // the focus point, the cam slides inside it) and the stage's cached box: no layout read per frame
+  const toScreen = (x, y) => {
+    const th = (leanDeg() * Math.PI) / 180;
+    const px = x + (+gsap.getProperty(cam, 'x') || 0) - L.fx;
+    const py = y + (+gsap.getProperty(cam, 'y') || 0) - L.y0;
+    const c = Math.cos(th);
+    const sn = Math.sin(th);
+    return { x: geom.box(stage).left + L.fx + px * c - py * sn, y: geom.viewTop(stage) + L.y0 + px * sn + py * c };
+  };
   function dot() {
     const u = S.u;
     if (S.exit > 0) {
@@ -731,9 +850,9 @@ export function init(ctx) {
     return { ...toScreen(lerp(tx, cx, k), lerp(ty, cy, k)), angle: -90 };
   }
   traveler.follow(() => {
-    const r = stage.getBoundingClientRect();
-    const line = 0.6 * window.innerHeight;
-    if (r.top > line + 1 || r.bottom < line - 1) {
+    const top = geom.viewTop(stage);
+    const line = 0.6 * geom.vh();
+    if (top > line + 1 || top + geom.box(stage).height < line - 1) {
       if (chev) setChevron(false);
       return null;
     }
@@ -768,6 +887,8 @@ export function init(ctx) {
     state: S,
     focus,
     dot,
+    /** the route point at distance fraction s, in route units: { x, y } */
+    at: (f) => M.P.at(f),
     parts: { world, cam, live, dest, destFill, copy, hud: hudLayer, numeral: numEl },
   });
 }

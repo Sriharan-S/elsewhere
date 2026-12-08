@@ -15,12 +15,19 @@
   position: absolute;
   inset: 0;
 }
-#scene-the-drive .stage.is-pinned .drive__cam,
-#scene-the-drive .stage.is-pinned .drive__lean {
+/* The chase cam and its lean move by transform only. Under them the map is a stack of layers the
+   compositor slides around without redrawing: the road network (drawn once), the driven line (the one
+   thing redrawn each frame, alone in its layer), the planned route with the marks, and the words. */
+.motion #scene-the-drive .drive__cam,
+.motion #scene-the-drive .drive__lean,
+.motion #scene-the-drive .drive__roads,
+.motion #scene-the-drive .drive__trail,
+.motion #scene-the-drive .drive__live {
   will-change: transform;
 }
 
 #scene-the-drive .drive__roads,
+#scene-the-drive .drive__trail,
 #scene-the-drive .drive__live {
   position: absolute;
   inset: 0;
@@ -70,13 +77,6 @@
   stroke-width: 5.5;
   stroke-dasharray: 15 12;
   stroke-linecap: round;
-  stroke-linejoin: round;
-}
-#scene-the-drive .drive__planned-reveal {
-  fill: none;
-  stroke: #fff;
-  stroke-width: 28;
-  stroke-linecap: butt;
   stroke-linejoin: round;
 }
 #scene-the-drive .drive__driven {
@@ -137,37 +137,56 @@
   vector-effect: non-scaling-stroke;
 }
 
-/* ---- the headline riding the road (desktop, motion only) */
+/* ---- the headline riding the road (desktop, motion only). HTML letters, each placed on the road by a
+   transform (src/scenes/the-drive.js): nothing is laid out or drawn again while the car moves. */
+#scene-the-drive .drive__words {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  display: none;
+  pointer-events: none;
+}
+#scene-the-drive .drive__road-h,
+#scene-the-drive .drive__road-sub {
+  position: absolute;
+  left: 0;
+  top: 0;
+  white-space: pre;
+  line-height: 1;
+  /* an ink outline under each glyph knocks the road and the map out behind the letters */
+  paint-order: stroke fill;
+  -webkit-text-stroke: 0.18em var(--bg);
+  stroke-linejoin: round;
+}
 #scene-the-drive .drive__road-h {
-  --wdth: 85;
   font-family: var(--font-display);
   font-weight: 850;
-  font-variation-settings: 'wdth' var(--wdth), 'wght' 850;
+  font-variation-settings: 'wdth' 85, 'wght' 850;
   letter-spacing: 0.005em;
-  fill: var(--fg);
-  /* an ink outline under each glyph knocks the road and the map out behind the letters */
-  paint-order: stroke;
-  stroke: var(--bg);
-  stroke-width: 0.18em;
-  stroke-linejoin: round;
-  display: none;
+  color: var(--fg);
+}
+#scene-the-drive .drive__road-ch {
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: block;
+  will-change: transform, opacity;
 }
 /* ---- its sub line, hanging under the road at the headline's start (same tilt) */
 #scene-the-drive .drive__road-sub {
   font-family: var(--font-display);
   font-weight: 400;
   font-variation-settings: 'wdth' 100;
-  fill: var(--muted);
-  paint-order: stroke;
-  stroke: var(--bg);
-  stroke-width: 0.3em;
-  stroke-linejoin: round;
-  display: none;
+  color: var(--muted);
+  -webkit-text-stroke-width: 0.3em;
+  transform-origin: 0 0;
+  will-change: transform, opacity;
 }
 @media (min-width: 768px) {
-  .motion #scene-the-drive .drive__road-h,
-  .motion #scene-the-drive .drive__road-sub {
-    display: inline;
+  .motion #scene-the-drive .drive__words {
+    display: block;
   }
   /* the real h2 and sub stay for assistive tech; the road carries them visually */
   .motion #scene-the-drive .drive__sub,
@@ -404,6 +423,7 @@
    On phones the landscape overview turns portrait (start at the top), marks stay upright. */
 @media (max-width: 767px) {
   html:not(.motion) #scene-the-drive .drive__roads,
+  html:not(.motion) #scene-the-drive .drive__trail,
   html:not(.motion) #scene-the-drive .drive__live {
     inset: auto;
     left: 50%;
@@ -417,9 +437,3 @@
   }
 }
 
-/* whole wdth units (see type.css) */
-@supports (font-variation-settings: 'wdth' round(1.5, 1)) {
-  #scene-the-drive .drive__road-h {
-    font-variation-settings: 'wdth' round(var(--wdth), 1), 'wght' 850;
-  }
-}

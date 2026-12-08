@@ -33,6 +33,10 @@ main {
   height: 100%;
   overflow: hidden;
   pointer-events: none;
+  /* Each map is its own compositor layer, drawn once: everything that moves in a scene sits in other
+     layers above it, so the map's hundreds of strokes are never redrawn while the page scrolls. */
+  will-change: transform;
+  contain: layout paint style;
 }
 .thread-layer {
   z-index: var(--z-thread);
@@ -55,9 +59,25 @@ main {
   pointer-events: none;
 }
 
-/* While a stage is pinned, hint the compositor (toggled by ctx.pinTimeline). */
-.stage.is-pinned > .world {
-  will-change: transform;
+/* A scene far from the viewport (main.js toggles .is-far) paints nothing: no layers, no GPU memory, no
+   per-frame bookkeeping for it. visibility keeps its layout, so every measurement stays valid.
+   !important: scenes set visibility inline (GSAP autoAlpha) on some of their parts. */
+.motion .scene.is-far,
+.motion .scene.is-far * {
+  visibility: hidden !important;
+}
+
+/* Pinned stages are sticky (src/lib/pin.js): the stage holds the top of the viewport while its wrap
+   (the stage plus a spacer as tall as the pin's scroll length) scrolls by. */
+.pin-wrap {
+  position: relative;
+}
+.stage.is-sticky {
+  position: sticky;
+  top: 0;
+}
+.pin-space {
+  pointer-events: none;
 }
 
 /* ---- grid */
@@ -126,6 +146,8 @@ main {
   height: var(--seam);
   overflow: hidden;
   pointer-events: none;
+  will-change: transform;
+  contain: layout paint style;
   -webkit-mask-image: linear-gradient(to bottom, transparent, #000);
   mask-image: linear-gradient(to bottom, transparent, #000);
 }

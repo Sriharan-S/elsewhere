@@ -402,13 +402,13 @@ export function init(ctx) {
 
       // the traveler: the pin's fix while links land
       const toScreen = (x, y) => {
-        const r = stage.getBoundingClientRect();
+        const r = ctx.geom.rect(stage);
         return { x: r.left + x, y: r.top + y };
       };
       const release = traveler.follow(() => {
-        const r = stage.getBoundingClientRect();
+        const r = ctx.geom.rect(stage);
         const u = S.u;
-        if (r.top > 1 || r.bottom < 0.6 * window.innerHeight || u < U_RUN || u >= U_EXIT) return null;
+        if (r.top > 1 || r.bottom < 0.6 * ctx.geom.vh() || u < U_RUN || u >= U_EXIT) return null;
         const tip = [L.pinX, L.cy];
         const c = L.center;
         let k = 1;
@@ -448,10 +448,28 @@ export function init(ctx) {
         flags.forEach((f, j) => f && (i = j));
         setLanded(i);
       };
+      // The sticky pin's centre, read at most once a frame. While the list is on screen it is read at the
+      // very top of the tick, before any tween has written, so the read never forces a restyle.
+      let pinAt = null;
+      let pinFrame = -1;
       const pinCenter = () => {
-        const r = pinSvg.getBoundingClientRect();
-        return { x: r.left + r.width / 2, y: r.top + CEN_F * r.height };
+        const fr = gsap.ticker.frame;
+        if (!pinAt || fr !== pinFrame) {
+          const r = pinSvg.getBoundingClientRect();
+          pinAt = { x: r.left + r.width / 2, y: r.top + CEN_F * r.height };
+          pinFrame = fr;
+        }
+        return pinAt;
       };
+      const primePin = () => {
+        const sr = ctx.geom.rect(stage);
+        if (sr.bottom > 0 && sr.top < ctx.geom.vh()) pinCenter();
+      };
+      gsap.ticker.add(primePin, false, true);
+      // where each flying digit rests, in page px: measured once per layout, not once per digit per frame
+      const rests = [];
+      const forget = () => rests.forEach((r) => (r.at = null));
+      ScrollTrigger.addEventListener('refresh', forget);
       gsap.set(pinFix, { opacity: 0 });
 
       const tls = items.map((it) => {
@@ -471,6 +489,19 @@ export function init(ctx) {
           // digits light up as the rest evaporates (and go back to bone when reversed)
           t.to({}, { duration: 0.01, onStart: () => coord.forEach((c) => c.classList.add('is-hot')), onReverseComplete: () => coord.forEach((c) => c.classList.remove('is-hot')) }, 0.06);
           const f = { v: 0 };
+          const rest = { at: null };
+          rests.push(rest);
+          const measure = () => {
+            const sy = window.scrollY;
+            // every read first (one layout at most), with each digit's own offset taken back out
+            return coord.map((c) => {
+              const r = c.getBoundingClientRect();
+              return {
+                x: r.left + r.width / 2 - (+gsap.getProperty(c, 'x') || 0),
+                y: r.top + r.height / 2 - (+gsap.getProperty(c, 'y') || 0) + sy,
+              };
+            });
+          };
           t.fromTo(
             f,
             { v: 0 },
@@ -480,16 +511,17 @@ export function init(ctx) {
               ease: 'power1.inOut',
               onUpdate() {
                 const P = pinCenter();
-                for (const c of coord) {
-                  const cx0 = gsap.getProperty(c, 'x');
-                  const cy0 = gsap.getProperty(c, 'y');
-                  const r = c.getBoundingClientRect();
-                  const nx = r.left + r.width / 2 - cx0;
-                  const ny = r.top + r.height / 2 - cy0;
-                  const k = f.v;
+                const at = rest.at || (rest.at = measure());
+                const sy = ctx.geom.scrollY();
+                const k = f.v;
+                const scale = 1 - 0.5 * k;
+                const opacity = k > 0.85 ? (1 - k) / 0.15 : 1;
+                for (let i = 0; i < coord.length; i++) {
+                  const nx = at[i].x;
+                  const ny = at[i].y - sy;
                   const bx = qbez(nx, lerp(nx, P.x, 0.5), P.x, k);
                   const by = qbez(ny, ny - 40, P.y, k);
-                  gsap.set(c, { x: bx - nx, y: by - ny, scale: 1 - 0.5 * k, opacity: k > 0.85 ? (1 - k) / 0.15 : 1 });
+                  gsap.set(coord[i], { x: bx - nx, y: by - ny, scale, opacity });
                 }
               },
             },
@@ -537,11 +569,13 @@ export function init(ctx) {
       });
 
       // the traveler leaves the spine to sit in the sticky pin while links land, then returns
+      // (the list scrolls with its unpinned stage: its box relative to the stage is cached per refresh)
+      const listRect = ctx.geom.relRect(list, stage);
       const release = traveler.follow(() => {
-        const sr = stage.getBoundingClientRect();
-        const line = 0.6 * window.innerHeight;
+        const sr = ctx.geom.rect(stage);
+        const line = 0.6 * ctx.geom.vh();
         if (sr.top > line || sr.bottom < line) return null;
-        const lr = list.getBoundingClientRect();
+        const lr = listRect();
         const wIn = clamp01((line - (lr.top - 30)) / 140);
         const wOut = clamp01((lr.bottom + 30 - line) / 140);
         const w = gsap.parseEase('power2.inOut')(Math.min(wIn, wOut));
@@ -553,6 +587,8 @@ export function init(ctx) {
 
       return () => {
         release();
+        gsap.ticker.remove(primePin);
+        ScrollTrigger.removeEventListener('refresh', forget);
         seg.destroy();
         gsap.set([pinFix, card], { clearProps: 'all' });
         landedIdx = -2;

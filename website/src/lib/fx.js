@@ -64,28 +64,131 @@ export function split(el, o = {}) {
   });
 }
 
+// ---------------------------------------------------------------- kinetic width, on the compositor
+const ratios = new Map();
 /**
- * Standard headline entry: masked chars rise (yPercent 110 -> 0) and widen (--wdth 62 -> 85).
+ * How much narrower (or wider) text set at wdth `from` is than the same text at wdth `to`, measured
+ * once per pair from the display font itself.
+ */
+export function wdthRatio(from, to, weight = 850) {
+  if (from === to) return 1;
+  const key = `${from}|${to}|${weight}`;
+  let r = ratios.get(key);
+  if (r) return r;
+  const probe = document.createElement('span');
+  probe.textContent = 'Hamburgefonstiv HAMBURGEFONSTIV 0123';
+  probe.style.cssText =
+    'position:absolute;left:-9999px;top:0;visibility:hidden;white-space:nowrap;font-family:var(--font-display);' +
+    `font-size:100px;font-weight:${weight};letter-spacing:0`;
+  document.body.appendChild(probe);
+  const width = (w) => {
+    probe.style.fontVariationSettings = `'wdth' ${w}`;
+    return probe.getBoundingClientRect().width || 1;
+  };
+  r = width(from) / width(to);
+  probe.remove();
+  if (!(r > 0.2 && r < 5)) r = from / to; // font not ready: the axis value is close enough
+  ratios.set(key, r);
+  return r;
+}
+
+/**
+ * Kinetic width for split chars without touching the font. Tweening the font's wdth axis re-shapes the
+ * text, lays the line out again and re-rasterizes every glyph on every frame; on a phone that alone
+ * costs more than a frame. Here every char stays laid out at its rest width and is squeezed with
+ * scaleX from its left edge, and each char slides left by what the chars before it on its line have
+ * given up. The line reads as type set narrower that widens into place, and the browser only moves
+ * layers it has already drawn.
+ *
+ *   const k = fx.kinetic(split.chars, { from: 62, to: 85 });
+ *   tl.fromTo(split.chars, { yPercent: 125, ...k.from }, { yPercent: 0, ...k.to, stagger: 0.035 });
+ *
+ * @param {Element[]} chars  SplitText chars (inline-blocks), in reading order
+ * @param {object} [o]  { from, to: wdth axis values (to = the width the text is laid out at),
+ *                        weight: font weight used to measure the ratio, align: 'left' | 'center' }
+ * @returns {{ from: object, to: object, ratio: number, reflow: () => void }}
+ */
+export function kinetic(chars, { from = TXT.wdthFrom, to = TXT.wdthRest, weight = 850, align = 'left' } = {}) {
+  const ratio = wdthRatio(from, to, weight);
+  // chars grouped by line; each char moves through its mask when it has one (the mask clips the rise)
+  const lines = new Map();
+  for (const c of chars) {
+    const line = c.closest('.splitline') || c.parentNode.closest('.splitword')?.parentNode || c.parentNode;
+    if (!lines.has(line)) lines.set(line, []);
+    const mask = c.parentNode.classList?.contains('splitchar-mask') ? c.parentNode : null;
+    lines.get(line).push({ c, mover: mask || c, own: !mask, w: 0, x: NaN });
+  }
+  let measured = false;
+  const measure = () => {
+    for (const row of lines.values()) for (const it of row) it.w = it.c.offsetWidth; // layout width: transforms do not change it
+    measured = true;
+  };
+  ScrollTrigger.addEventListener('refresh', () => (measured = false));
+  const reflow = () => {
+    if (!measured) measure();
+    for (const row of lines.values()) {
+      let lost = 0;
+      if (align === 'center') {
+        for (const it of row) lost += it.w * (1 - (gsap.getProperty(it.c, 'scaleX') || 1));
+        lost = -lost / 2;
+      } else lost = 0;
+      let dx = -lost;
+      for (const it of row) {
+        const sx = gsap.getProperty(it.c, 'scaleX') || 1;
+        const x = Math.round(dx * 100) / 100;
+        if (x !== it.x) {
+          it.x = x;
+          gsap.set(it.mover, { x });
+        }
+        dx -= it.w * (1 - sx);
+      }
+    }
+  };
+  // once per frame, after every char's tween has rendered
+  let queued = false;
+  const schedule = () => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      reflow();
+    });
+  };
+  gsap.set(chars, { transformOrigin: '0% 50%' });
+  return {
+    ratio,
+    reflow,
+    from: { scaleX: ratio },
+    to: { scaleX: 1, onUpdate: schedule, onComplete: reflow, onReverseComplete: reflow },
+  };
+}
+
+/**
+ * Standard headline entry: masked chars rise (yPercent 125 -> 0) and widen from the condensed cut
+ * (wdth 62) to their rest width (85), see kinetic().
  * Returns a paused timeline you can add to a scrubbed timeline or play().
- * The element should be .h-scene (or any .kinetic text).
+ * The element should be .h-scene (or any display text).
  */
 export function headline(el, o = {}) {
   const tl = gsap.timeline({ paused: o.paused !== false });
   if (!el || env.reduced) return tl;
   const s = o.split || split(el, { type: 'lines,words,chars', mask: 'lines' });
-  const rest = o.wdthTo ?? TXT.wdthRest;
+  const k = kinetic(s.chars, { from: o.wdthFrom ?? TXT.wdthFrom, to: o.wdthTo ?? TXT.wdthRest });
   tl.fromTo(
     s.chars,
-    { yPercent: o.yFrom ?? TXT.yFrom, '--wdth': o.wdthFrom ?? TXT.wdthFrom },
+    { yPercent: o.yFrom ?? TXT.yFrom, ...k.from },
     {
       yPercent: 0,
-      '--wdth': rest,
+      ...k.to,
       duration: o.duration ?? dur.text,
       ease: o.ease || ease.text,
       stagger: o.stagger ?? TXT.charStagger,
     },
   );
+  // the start state (or the end state, when the timeline is jumped) lays the line out once
+  k.reflow();
   tl.split = s;
+  tl.kinetic = k;
   return tl;
 }
 

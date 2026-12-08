@@ -6,7 +6,10 @@
   inset: 0;
   width: 100%;
   height: 100%;
-  overflow: visible;
+  /* Its own compositor layer, the size of its stage: when the line grows, only this layer is redrawn
+     (one dashed path), never the map under it or the copy over it. The stage clips it anyway. */
+  overflow: hidden;
+  will-change: transform;
   pointer-events: none;
 }
 
@@ -15,14 +18,6 @@
   stroke: var(--fg);
   stroke-width: var(--stroke-thread);
   stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
-/* The solid twin inside the mask that DrawSVG/progress reveals. */
-.thread-reveal {
-  fill: none;
-  stroke: #fff;
-  stroke-linecap: butt;
   stroke-linejoin: round;
 }
 

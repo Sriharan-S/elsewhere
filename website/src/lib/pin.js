@@ -1,9 +1,17 @@
 // Pinned, scrubbed scene timelines with the house conventions baked in.
+//
+// Pinning is CSS position: sticky, not ScrollTrigger's pin. The stage is wrapped (once, when the pin is
+// made) in a .pin-wrap that also holds a spacer as tall as the pin's scroll length; the stage sticks to
+// the top of the viewport while the wrap scrolls by. The browser's compositor does the sticking, so the
+// stage never jitters against the scroll, nothing is re-styled when a pin starts or ends, and creating a
+// pin does not queue a full ScrollTrigger refresh (ScrollTrigger pins do, once per pin, which made the
+// boot quadratic on slow phones).
 import { gsap, ScrollTrigger } from './gsap.js';
 import { env, isMobile } from './env.js';
 import { MOBILE_PIN } from '../styles/tokens.js';
 import { punch as runPunch } from './fx.js';
 import * as loop from './loop.js';
+import * as geom from './geom.js';
 
 const NOOP = {};
 /**
@@ -17,12 +25,22 @@ export function flushLazy() {
   gsap.to(NOOP, { duration: 1, paused: true }).progress(1, true).kill();
 }
 
-/** Scrub value: numeric smoothing normally, `true` (jump) in ?shots. */
-export const scrub = (n = 0.6) => (env.shots ? true : n);
+/**
+ * Scrub value: numeric smoothing normally, `true` (jump) in ?shots. Scenes pass their storyboard weight
+ * (0.6 base, 1.0 heavy); SCRUB_K scales it. The scroll itself is native and already smooth, so a long
+ * catch-up only reads as lag: the animation keeps moving well after the hand has stopped.
+ */
+const SCRUB_K = 0.55;
+export const scrub = (n = 0.6) => (env.shots ? true : Math.round(n * SCRUB_K * 100) / 100);
 
-/** Snap config: desktop + fine pointer only, never in ?shots/reduced/mobile. */
+/**
+ * Snap config. Off: snapping moves the page by itself a moment after the reader stops, and a wheel or
+ * trackpad that is still coasting fights it, which reads as a glitch. Scrubbed timelines are continuous,
+ * so there is no frame the reader must land on. (Pass SNAP = true to bring it back on desktop.)
+ */
+const SNAP = false;
 export function snap(mode = 'labelsDirectional') {
-  if (!mode || env.shots || env.reduced || isMobile() || !env.finePointer) return undefined;
+  if (!SNAP || !mode || env.shots || env.reduced || isMobile() || !env.finePointer) return undefined;
   return { snapTo: mode, duration: { min: 0.2, max: 0.5 }, delay: 0.05, ease: 'power1.inOut' };
 }
 
@@ -33,7 +51,7 @@ export const finals = [];
  * A pinned stage driving a 0..1 timeline (positions you add are progress fractions).
  *
  * @param {object} o
- * @param {Element} o.stage      element to pin (the scene's .stage)
+ * @param {Element} o.stage      element to pin (the scene's .stage); it becomes position: sticky
  * @param {number}  o.vh         scroll length on desktop in vh (e.g. 180)
  * @param {number}  [o.mobileVh] scroll length below 768px (default vh * 0.65)
  * @param {number}  [o.scrub=0.6]
@@ -55,6 +73,41 @@ export function pinTimeline(o) {
     const vh = isMobile() ? (o.mobileVh ?? o.vh * MOBILE_PIN) : o.vh;
     return (vh / 100) * window.innerHeight;
   };
+  // The sticky pin: a wrap around the stage (the box the stage sticks inside, and the trigger: its top
+  // is where the stage sits when it is not stuck, so positions are right even if they are measured
+  // while the stage is stuck) and, after the stage, a spacer whose height is the pin's scroll length.
+  let wrap = null;
+  let spacer = null;
+  const size = () => {
+    if (spacer) spacer.style.height = `${Math.round(length())}px`;
+  };
+  const unpin = () => {
+    ScrollTrigger.removeEventListener('refreshInit', size);
+    stage.classList.remove('is-sticky', 'is-pinned');
+    if (wrap?.parentNode) {
+      wrap.before(stage);
+      wrap.remove();
+    }
+    wrap = spacer = null;
+    geom.track(stage).spacer = null;
+    geom.invalidate();
+    if (stage.__pin?.tl === tl) delete stage.__pin;
+  };
+  if (!env.reduced) {
+    stage.__pin?.unpin(); // a rebuild for another breakpoint: one pin per stage
+    wrap = document.createElement('div');
+    wrap.className = 'pin-wrap';
+    spacer = document.createElement('div');
+    spacer.className = 'pin-space';
+    spacer.setAttribute('aria-hidden', 'true');
+    stage.before(wrap);
+    wrap.append(stage, spacer);
+    stage.classList.add('is-sticky');
+    size();
+    ScrollTrigger.addEventListener('refreshInit', size);
+    geom.track(stage, { spacer });
+    geom.invalidate();
+  }
   const punches = [];
   const syncPunches = () => {
     const p = tl.progress();
@@ -73,19 +126,19 @@ export function pinTimeline(o) {
     scrollTrigger: env.reduced
       ? undefined
       : {
-          trigger: stage,
+          trigger: wrap,
           start: o.start || 'top top',
           end: () => `+=${Math.round(length())}`,
-          pin: stage,
           scrub: scrub(o.scrub ?? 0.6),
-          anticipatePin: 1,
           invalidateOnRefresh: o.invalidate !== false,
           snap: o.snap ? snap(o.snap) : undefined,
           markers: env.debug,
           onToggle: (self) => stage.classList.toggle('is-pinned', self.isActive),
+          onKill: () => unpin(),
           ...o.trigger,
         },
   });
+  if (!env.reduced) stage.__pin = { tl, st: tl.scrollTrigger, unpin, length };
   // Guarantee a 0..1 duration so positions read as progress.
   tl.to({}, { duration: 1 }, 0);
   if (env.reduced) finals.push({ tl, at: o.finalAt ?? 1, punches });
@@ -101,8 +154,9 @@ export function pinTimeline(o) {
       if (!st) return off?.(); // killed (e.g. a matchMedia revert): stop for good
       if (!punches.length || !st.enabled) return;
       // only around this stage: from a viewport before its start to a viewport past its end
-      const y = st.scroll();
-      const vh = window.innerHeight;
+      // (scroll position and viewport height from geom's cache: this runs every frame for every pin)
+      const y = geom.scrollY();
+      const vh = geom.vh();
       if (y < st.start - vh || y > st.end + vh) return;
       const p = tl.progress();
       for (const k of punches) {

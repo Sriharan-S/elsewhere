@@ -137,20 +137,26 @@ export function init(ctx) {
     end: 'bottom top',
     onToggle: (self) => (active = self.isActive),
   });
+  // Row centres come from layout offsets inside the stage (cached per refresh) plus the crawl the list is
+  // on right now, so nothing reads layout per frame.
+  const rowBox = rows.map((row) => ctx.geom.offsetBox(row, stage));
+  const momentBox = moments.map((m) => ctx.geom.offsetBox(m.row, stage));
   function check() {
     if (!active) return;
-    const vh = window.innerHeight;
+    const vh = ctx.geom.vh();
     const line = 0.6 * vh;
+    const y0 = ctx.geom.viewTop(stage) + (+gsap.getProperty(list, 'y') || 0);
     rows.forEach((row, i) => {
-      const r = row.getBoundingClientRect();
-      const d = Math.abs(r.top + r.height / 2 - line) / (0.5 * vh);
+      const b = rowBox[i]();
+      const d = Math.abs(y0 + b.y + b.h / 2 - line) / (0.5 * vh);
       // floor 0.5: bone at half strength is still over 4.5:1 on ink; the mono labels are never dimmed
       const o = Math.round((1 - 0.5 * Math.min(1, d * d)) * 100) / 100;
       if (o !== lastO[i]) row.style.opacity = lastO[i] = o;
     });
-    for (const m of moments) {
-      const r = m.row.getBoundingClientRect();
-      const on = r.top + r.height / 2 <= line;
+    for (let i = 0; i < moments.length; i++) {
+      const m = moments[i];
+      const b = momentBox[i]();
+      const on = y0 + b.y + b.h / 2 <= line;
       if (on !== m.on) {
         m.on = on;
         m.run(on);

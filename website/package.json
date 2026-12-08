@@ -17,7 +17,8 @@
     "deploy": "npm run build && npx --yes wrangler@4 deploy",
     "test:worker": "node --test worker/index.test.mjs",
     "deploy:check": "npm run build && npx --yes wrangler@4 deploy --dry-run",
-    "check:size": "node scripts/check-size.mjs"
+    "check:size": "node scripts/check-size.mjs",
+    "perf": "npm run build && node scripts/perf.mjs --dist dist"
   },
   "dependencies": {
     "@fontsource-variable/archivo": "5.3.0",

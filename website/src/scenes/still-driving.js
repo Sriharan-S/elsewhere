@@ -85,16 +85,15 @@ function nodes(root) {
   };
 }
 
-/** PARKED is sized so that, at wdth 125, it spans its box. */
+/** PARKED is sized so that it spans its box (it is always set at wdth 125; the slam scales it). */
 function fitParked(n) {
   const w = n.parkedW;
-  const prev = w.style.getPropertyValue('--wdth');
-  w.style.setProperty('--wdth', '125');
+  const prev = w.style.transform;
+  w.style.transform = 'none';
   n.parked.style.fontSize = '100px';
   const w100 = w.getBoundingClientRect().width || 1;
   n.parked.style.fontSize = '';
-  if (prev) w.style.setProperty('--wdth', prev);
-  else w.style.removeProperty('--wdth');
+  w.style.transform = prev;
   const box = n.parked.clientWidth || window.innerWidth * 0.9;
   n.parked.style.setProperty('--fit-size', `${((100 * box) / w100).toFixed(2)}px`);
 }
@@ -170,10 +169,12 @@ function story(ctx, n, o) {
       if (setHud) hud.set({ extra: hudPrev && hudPrev !== '0 KM/H · PARKED' ? hudPrev : 'ACC 3 M' });
     },
   });
+  // condensed to full width (wdth 62 -> 125) as a horizontal scale of the drawn word, from its centre:
+  // the word is never re-shaped or re-rasterized while it slams
   slam.fromTo(
     n.parkedW,
-    { '--wdth': 62, autoAlpha: 0, yPercent: 18 },
-    { '--wdth': 125, autoAlpha: 1, yPercent: 0, duration: 0.4, ease: 'expo.out' },
+    { scaleX: fx.wdthRatio(62, 125, 900), autoAlpha: 0, yPercent: 18 },
+    { scaleX: 1, autoAlpha: 1, yPercent: 0, transformOrigin: '50% 50%', duration: 0.4, ease: 'expo.out' },
   );
   onSlam?.(slam);
   punch(P(0.96), slam);
@@ -209,9 +210,13 @@ function story(ctx, n, o) {
     }
     pillState(f >= 0.999);
     if (p > P(0.7)) return;
-    n.appLeft.textContent = String(Math.max(0, Math.round(TRIP_MIN * (1 - f))));
-    n.appKmh.textContent = String(Math.round(kmhAt(p)));
-    n.appBar.style.transform = `scaleX(${f.toFixed(4)})`;
+    // written only when the text changes
+    const left = String(Math.max(0, Math.round(TRIP_MIN * (1 - f))));
+    if (left !== st.left) n.appLeft.textContent = st.left = left;
+    const kmh = String(Math.round(kmhAt(p)));
+    if (kmh !== st.kmh) n.appKmh.textContent = st.kmh = kmh;
+    const bar = f.toFixed(3);
+    if (bar !== st.bar) n.appBar.style.transform = `scaleX(${(st.bar = bar)})`;
     const c = mini.frame();
     if (!c) return;
     // heading-up: the map turns so the car always points up (smoothed, like a nav app)
@@ -262,16 +267,21 @@ function merged(ctx, drive) {
   const G = { under: false };
   traveler.follow(() => (G.under ? { hidden: true } : null));
   const phoneUp = () => parseFloat(n.phone.style.opacity || '1') > 0.5;
+  // the phone's box in the stage from its layout offsets (cached per refresh) plus the slide it is on
+  // right now: no layout read per frame
+  const phoneBox = ctx.geom.offsetBox(n.phone, dstage);
   const ghostTick = () => {
     const p = tl.progress();
     let under = false;
     if (p > P(0.53) && p < 1 && typeof drive.dot === 'function' && phoneUp()) {
       const d = drive.dot();
-      const r = n.phone.getBoundingClientRect();
+      const s = ctx.geom.rect(dstage);
+      const b = phoneBox();
+      const left = s.left + b.x + ((+gsap.getProperty(n.phone, 'xPercent') || 0) * b.w) / 100 + (+gsap.getProperty(n.phone, 'x') || 0);
+      const top = s.top + b.y + ((+gsap.getProperty(n.phone, 'yPercent') || 0) * b.h) / 100 + (+gsap.getProperty(n.phone, 'y') || 0);
       const pad = 10;
-      under = d.x > r.left - pad && d.x < r.right + pad && d.y > r.top - pad && d.y < r.bottom + pad;
+      under = d.x > left - pad && d.x < left + b.w + pad && d.y > top - pad && d.y < top + b.h + pad;
       if (under) {
-        const s = dstage.getBoundingClientRect();
         const chev = traveler.el?.classList.contains('is-chevron');
         ghost.classList.toggle('is-chev', !!chev);
         ghost.style.transform = `translate(${(d.x - s.left).toFixed(1)}px, ${(d.y - s.top).toFixed(1)}px) rotate(${((d.angle || 0) + 90).toFixed(1)}deg)`;
@@ -339,9 +349,11 @@ function merged(ctx, drive) {
     frame: () => {
       if (!routeEl) return null;
       const s = clamp(drive.state?.s ?? 0);
-      const a = routeEl.getPointAtLength(s * RL);
-      const b = routeEl.getPointAtLength(Math.min(RL, s * RL + 6));
-      const c = routeEl.getPointAtLength(Math.max(0, s * RL - 6));
+      // the drive's own route model (plain arithmetic), not three DOM path walks per frame
+      const at = drive.at || ((f) => routeEl.getPointAtLength(f * RL));
+      const a = at(s);
+      const b = at(Math.min(1, s + 6 / RL));
+      const c = at(Math.max(0, s - 6 / RL));
       return { x: a.x, y: a.y, angle: (Math.atan2(b.y - c.y, b.x - c.x) * 180) / Math.PI, driven: s * RL };
     },
   };

@@ -6,11 +6,12 @@
 //   2. auto: the head of the last thread segment (document order) whose stage top has crossed
 //      the 60% line and that has started drawing
 // It never jumps between sections because each segment starts where the previous one ended.
-import { gsap, ScrollTrigger } from './gsap.js';
+import { gsap } from './gsap.js';
 import { env } from './env.js';
 import { segments } from './thread.js';
 import * as loop from './loop.js';
 import { thread as T } from '../styles/tokens.js';
+import * as geom from './geom.js';
 
 const CHEVRON =
   '<svg viewBox="0 0 18 22" width="22" height="27" aria-hidden="true"><path d="M9 1.5 16.5 20 9 15.6 1.5 20Z" ' +
@@ -37,32 +38,16 @@ function resolve(src) {
   return null;
 }
 
-// Document-space tops of each segment's stage, measured once per refresh (a pinned stage is measured at
-// its pin spacer, i.e. where it starts), so auto mode never reads layout per frame. Comparing the spacer
-// top against the 60% line gives the same answer as the live stage top: both have crossed it or neither.
-let tops = new WeakMap();
-function measureTops() {
-  tops = new WeakMap();
-  const y = window.scrollY;
-  for (const s of segments) {
-    const box = s.stage.parentElement?.classList.contains('pin-spacer') ? s.stage.parentElement : s.stage;
-    tops.set(s, box.getBoundingClientRect().top + y);
-  }
-}
-ScrollTrigger.addEventListener('refresh', measureTops);
-
+// Auto mode compares each segment's stage top (in document space, where the stage sits before it
+// sticks) against the 60% line. The tops come from geom's per-refresh cache, so nothing reads layout
+// per frame.
 function autoOwner() {
-  const lineY = T.headLine * window.innerHeight + 0.5;
-  const y = window.scrollY;
+  const lineY = T.headLine * geom.vh() + 0.5;
+  const y = geom.scrollY();
   let owner = null;
   for (const s of segments) {
     if (!s.auto || (s.progress <= 0 && !s.holdAtStart)) continue;
-    let docTop = tops.get(s);
-    if (docTop === undefined) {
-      docTop = s.stage.getBoundingClientRect().top + y; // a segment created since the last refresh
-      tops.set(s, docTop);
-    }
-    if (docTop - y <= lineY) owner = s;
+    if (geom.box(s.stage).top - y <= lineY) owner = s;
   }
   return owner;
 }

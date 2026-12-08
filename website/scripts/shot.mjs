@@ -73,7 +73,7 @@ function invariants() {
     return cs.visibility !== 'hidden' && cs.display !== 'none' && parseFloat(cs.opacity) > 0.01;
   };
   const stage = document.querySelector('#scene-the-drive .stage');
-  const pin = stage && ST.getAll().find((t) => t.pin === stage);
+  const pin = stage && stage.__pin && stage.__pin.st;
   if (pin && pin.isActive) {
     const p = pin.animation ? pin.animation.progress() : pin.progress;
     // 03's copy only after the 'close' label, PARKED only from 'parked' (read from the timeline, which

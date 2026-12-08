@@ -138,8 +138,9 @@ export function init(ctx) {
     if (!cur || (!near && !force)) return;
     const p = cur.tl.progress();
     const H = seg.height;
-    const vh = window.innerHeight;
-    const top = stage.getBoundingClientRect().top;
+    // viewport height and the stage's top from geom's cache: no layout read per frame
+    const vh = ctx.geom.vh();
+    const top = ctx.geom.viewTop(stage);
     const lineY = 0.6 * vh - top;
     const hold = seg.progressAtY((0.6 * vh) / H);
     let prog;
@@ -194,14 +195,15 @@ export function init(ctx) {
 
   // The dot rides the head beside the phone; it hides while the head runs behind the glass.
   const HIDDEN = { hidden: true };
+  const phoneRect = ctx.geom.relRect(phone, stage); // the phone never moves inside its stage
   traveler.follow(() => {
     if (!cur || !near) return null;
-    const L = 0.6 * window.innerHeight;
-    const r = root.getBoundingClientRect();
+    const L = 0.6 * ctx.geom.vh();
+    const r = ctx.geom.rect(root);
     if (!(r.top <= L + 0.5 && r.bottom > L)) return null;
     render();
     const h = seg.headScreen();
-    const b = phone.getBoundingClientRect();
+    const b = phoneRect();
     if (h.x > b.left + 4 && h.x < b.right - 4 && h.y > b.top + 4 && h.y < b.bottom - 4) return HIDDEN;
     return null;
   });

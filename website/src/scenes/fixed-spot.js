@@ -3,7 +3,7 @@
 // long-press, search, paste) and the road re-routes to the tip every time. The orange fix rides in
 // the pin; at the end it drops back onto the thread and leaves at data-thread-out.
 import './fixed-spot.css';
-import { roundedPath } from '../lib/thread.js';
+import { roundedPath, flatten } from '../lib/thread.js';
 
 // Pin tip positions, normalized to the stage. Kept clear of the thread's entry column (x = 0.62).
 // Desktop: C sits right under the search slot (CSS anchors the slot above it), right of the thread's
@@ -86,15 +86,6 @@ export function init(ctx) {
   const P0 = ctx.reduced ? layout().E : layout().S;
   Object.assign(state, { x: P0[0], y: P0[1], tx: P0[0], ty: P0[1] });
 
-  // A scratch path to measure the incoming run (entry -> tip) of the route.
-  const NS = 'http://www.w3.org/2000/svg';
-  const scratchSvg = document.createElementNS(NS, 'svg');
-  scratchSvg.setAttribute('aria-hidden', 'true');
-  scratchSvg.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden;visibility:hidden';
-  const scratch = document.createElementNS(NS, 'path');
-  scratchSvg.appendChild(scratch);
-  stage.appendChild(scratchSvg);
-
   let lenIn = 0;
   let geomDirty = true;
   let tipFrac = 0;
@@ -112,9 +103,10 @@ export function init(ctx) {
       const yB = Math.min(H - 36, Math.max(ty + 0.16 * H, 0.86 * H));
       // Phones: the column at x = in would cross the copy and the giant digits, so the road jogs over
       // to the right gutter above the folio, runs down beside everything, and turns in to the tip.
-      const phone = window.innerWidth < 768;
+      // (this runs on every frame the pin moves: viewport width and --topbar-h come from geom's cache)
+      const phone = ctx.geom.vw() < 768;
       const xR = 0.93 * W;
-      const yJ = Math.min(ty - 40, parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-h')) + 14 || 90);
+      const yJ = Math.min(ty - 40, ctx.geom.cssPx('--topbar-h', 76) + 14);
       const ptsIn = phone
         ? [
             [inX, 0],
@@ -131,8 +123,8 @@ export function init(ctx) {
       const from = ptsIn[ptsIn.length - 2][0];
       const dir = tx < from ? -1 : 1;
       const pts = [...ptsIn, [tx + dir * FLAT, ty], [outX, yB], [outX, H]];
-      scratch.setAttribute('d', roundedPath(ptsIn, RADIUS));
-      lenIn = scratch.getTotalLength();
+      // the length of the incoming run (entry -> tip), measured in JS (no DOM path)
+      lenIn = flatten(roundedPath(ptsIn, RADIUS)).length;
       geomDirty = true;
       return roundedPath(pts, RADIUS);
     },
@@ -221,13 +213,14 @@ export function init(ctx) {
     if (!(Math.abs(state.tx - last.tx) <= 1e-5 && Math.abs(state.ty - last.ty) <= 1e-5)) {
       last.tx = state.tx;
       last.ty = state.ty;
-      seg.rebuild();
+      seg.rebuild(true); // same stage box: only the road's path changes
     }
     measure();
 
     // draw head: lead-in on the 60% line, tip while pinned, then off down the road
-    const vh = window.innerHeight;
-    const top = stage.getBoundingClientRect().top;
+    // viewport height and the stage's top from geom's cache: no layout read per frame
+    const vh = ctx.geom.vh();
+    const top = ctx.geom.viewTop(stage);
     const lineY = 0.6 * vh - top;
     const leadMax = Math.min(tipFrac, seg.progressAtY((0.6 * vh) / H));
     const exitTo = Math.max(fracAfterTip(0.6 * vh), fracAfterTip(state.ty * H + 1));

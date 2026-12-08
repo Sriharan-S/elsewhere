@@ -176,6 +176,9 @@ export function init(ctx) {
       L.bar.setAttribute('d', d);
       L.steady.setAttribute('stroke-dasharray', tokens.thread.dash(w));
       L.len = L.bar.getTotalLength() || 1;
+      // x at 65 even steps of its length, so render() never walks the path
+      L.xs = new Float32Array(65);
+      for (let k = 0; k <= 64; k++) L.xs[k] = L.bar.getPointAtLength((k / 64) * L.len).x;
     });
     gAcc.setAttribute('transform', `translate(${f1(Jx)} ${f1(yMid)})`);
     if (mobile) {
@@ -208,7 +211,12 @@ export function init(ctx) {
     const drawX = Fx - 4 + span * S.draw;
     let held = 0;
     for (const L of lanes) {
-      const hx = L.h > 0 ? L.bar.getPointAtLength(L.h * L.len).x : Fx - 4;
+      let hx = Fx - 4;
+      if (L.h > 0) {
+        const t = Math.min(1, L.h) * 64;
+        const k = Math.min(63, Math.floor(t));
+        hx = L.xs[k] + (L.xs[k + 1] - L.xs[k]) * (t - k);
+      }
       const sx = L.h >= 1 ? Jx + 8 : Math.min(hx, drawX);
       L.rs.setAttribute('x', f1(Fx - 4));
       L.rs.setAttribute('width', f1(Math.max(0, sx - (Fx - 4))));
@@ -423,7 +431,7 @@ export function init(ctx) {
   // the dot rides the fork to the fix, then waits there until the thread leaves
   traveler.follow(() => {
     if (S.draw <= 0 || segB.progress > 0) return null;
-    const r = stage.getBoundingClientRect();
+    const r = ctx.geom.rect(stage);
     return { x: r.left + G.Fx + (G.Jx - G.Fx) * S.draw, y: r.top + G.yMid };
   });
 

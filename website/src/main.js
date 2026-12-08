@@ -12,6 +12,7 @@ import * as world from './lib/world.js';
 import { phone } from './lib/phone.js';
 import { seams } from './lib/seams.js';
 import * as loop from './lib/loop.js';
+import * as geom from './lib/geom.js';
 import * as tokens from './styles/tokens.js';
 import config from './config.js';
 import { modules } from './scene-modules.js';
@@ -95,6 +96,26 @@ function chrome() {
         end: 'bottom 60%',
         onToggle: (self) => self.isActive && set(),
         onUpdate: s.id === 'scene-the-drive' ? (self) => self.isActive && set() : undefined,
+      });
+    });
+  }
+  // Scenes far from the viewport are not painted at all (CSS: .scene.is-far). Each scene is a stack of
+  // full-viewport layers (map, thread, copy, devices); keeping twenty screens of them alive costs GPU
+  // memory and makes every frame's layer bookkeeping slower. A scene comes back a viewport and a
+  // quarter before it scrolls in, so it is drawn well ahead of being seen.
+  if (!env.reduced) {
+    const FAR = 1.25;
+    document.querySelectorAll('main > .scene').forEach((section) => {
+      const set = (self) => {
+        const y = self.scroll();
+        section.classList.toggle('is-far', y < self.start || y > self.end);
+      };
+      ScrollTrigger.create({
+        trigger: section,
+        start: () => `top bottom+=${Math.round(FAR * window.innerHeight)}`,
+        end: () => `bottom top-=${Math.round(FAR * window.innerHeight)}`,
+        onToggle: set,
+        onRefresh: set,
       });
     });
   }
@@ -202,6 +223,7 @@ async function boot() {
     traveler,
     hud,
     fx,
+    geom,
     world,
     phone,
     pinTimeline,
@@ -255,7 +277,7 @@ async function boot() {
   t0 = performance.now();
   if (!refreshed) ScrollTrigger.refresh();
   mark('refresh', t0);
-  if (env.debug || env.shots) window.__bootTimings = timings;
+  window.__bootTimings = timings;
   if (env.debug) console.info('[boot] ms', JSON.stringify(timings));
   // Slow fonts (after the 2.5s race): re-measure fits, pins and thread geometry with the real metrics.
   if (fontsLate) document.fonts.ready.then(() => ScrollTrigger.refresh());

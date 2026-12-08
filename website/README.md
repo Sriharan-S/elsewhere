@@ -12,6 +12,7 @@ npm run check:size   # fail if the shipped JS is over 115 kB gzip
 npm run test:worker  # unit-test the /download Worker (mocked fetch + Cache API)
 npm run deploy:check # build, then wrangler deploy --dry-run
 npm run deploy       # build, then npx wrangler deploy
+npm run perf         # build, then measure scroll smoothness per scene (headless Edge)
 ```
 
 ## Renaming
@@ -34,6 +35,40 @@ JS reads the name through `import config from './config.js'`.
 - Every Download button links to `/download` (the `apk` field in `site.config.json`), never to an APK file name. The Worker reads the latest GitHub release, caches that answer for 10 minutes with the Cache API, and 302-redirects to the release's first `.apk` asset. When a release has several APKs it prefers a universal build, then one not tied to a CPU architecture. If the API fails or there is no `.apk`, it redirects to the releases page instead. Locally, `vite dev`, `vite preview` and the screenshot server redirect `/download` to the releases page.
 - `public/_headers` sets long-lived caching for `/assets/*` and the security headers. The build adds the CSP hash for the inline boot script.
 - `public/404.html` is served for misses (`not_found_handling: "404-page"`).
+
+### Deploy automatically from GitHub (Workers Builds)
+
+The site lives in `website/` of the app's repo, so Cloudflare can build and deploy it on every push.
+One-time setup in the Cloudflare dashboard:
+
+1. Workers & Pages → `elsewhere-site` → Settings → Builds → Connect → GitHub → pick the `elsewhere` repo.
+2. Production branch: `main`.
+3. Root directory: `website`
+4. Build command: `npm run build`
+5. Deploy command: `npx wrangler deploy`
+6. Build watch paths (include): `website/*` so app-only commits do not redeploy the site.
+
+`.node-version` pins Node 22 for the build image. Until this is connected, deploy by hand with
+`npm run deploy` (needs `npx wrangler login` once on the machine).
+
+## Performance
+
+`npm run perf` scrolls the built site in headless Edge and prints frame pacing per scene (and where the
+time goes: script, forced layout, paint, raster, GPU). Flags go after `--`:
+`npm run perf -- --viewport 390x844 --dpr 3 --throttle 4 --mobile` for a slow phone, `--scene the-drive`
+for one scene.
+
+Rules the scenes follow so scrolling stays smooth:
+
+- Per-frame code never reads layout (`getBoundingClientRect`, `offsetTop`, `getScreenCTM`, `scrollY`).
+  It asks `src/lib/geom.js`, which measures once per ScrollTrigger refresh.
+- Pinned stages use CSS `position: sticky` (`src/lib/pin.js`), not ScrollTrigger pinning.
+- Maps sit on their own compositor layer and only move by `transform`; nothing that changes every frame
+  shares a layer with a map.
+- Type animates with `transform` (see `fx.kinetic`), never by tweening the font's width axis.
+- Custom properties that change per frame are set on the element that uses them, never on an ancestor
+  of a map (it would restyle the whole map every frame).
+- Write to the DOM only when the value changed.
 
 ## Layout
 

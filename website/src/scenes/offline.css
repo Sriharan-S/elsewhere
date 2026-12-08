@@ -70,6 +70,11 @@ html:not(.motion):not(.reduced) #scene-offline .of-props {
   --map-bldg: #262521;
   --map-bldg-stroke: #4a4740;
 }
+/* Nothing in the tile map divides by --s. Pinning it here stops every zoom step (which changes --s on
+   .of-geo) from restyling the whole embedded map. */
+#scene-offline .of-tilemap {
+  --s: 1;
+}
 #scene-offline .of-tilemap__base {
   fill: #141413;
 }

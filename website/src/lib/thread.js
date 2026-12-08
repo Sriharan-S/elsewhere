@@ -6,20 +6,40 @@
 // Geometry is rebuilt at the stage's real pixel size on every ScrollTrigger refresh
 // (viewBox 0 0 w h), so there is never aspect distortion.
 //
-// Drawing: the dashed path sits inside a <mask>; a solid twin inside the mask is
-// revealed with a dasharray. Keep each segment's d to ONE subpath (a single M): browsers restart
-// the dash pattern and the reveal at every M, so a second subpath would appear all at once. `progress` (0..1 of path length) is a plain property,
-// so GSAP can tween it: tl.to(seg, { progress: 1, ease: 'none' }).
+// Drawing: the dashed path reveals itself through its own stroke-dasharray: the dash pattern repeated
+// over the drawn length, a last partial dash, then one gap longer than the path. (No <mask>: a mask makes
+// the browser draw the path twice into an offscreen surface as large as the mask on every change.)
+// Keep each segment's d to ONE subpath (a single M): browsers restart the dash pattern at every M, so a
+// second subpath would appear all at once. `progress` (0..1 of path length) is a plain property, so GSAP
+// can tween it: tl.to(seg, { progress: 1, ease: 'none' }).
 import { gsap, ScrollTrigger } from './gsap.js';
 import { env, isPhone } from './env.js';
 import { thread as T } from '../styles/tokens.js';
+import * as geom from './geom.js';
 
 const NS = 'http://www.w3.org/2000/svg';
 const f = (n) => Math.round(n * 100) / 100;
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
-/** Reveal-mask bounds, in stage widths/heights on each side of the box. */
-const MASK_PAD = 4;
 const num = (v, d) => (v === undefined || v === null || v === '' || isNaN(+v) ? d : +v);
+
+/**
+ * A stroke-dasharray that shows the dash pattern (a, b) over the first `shown` units of a path `total`
+ * long and nothing after it: whole dashes, the part of the next dash that has been reached, then one
+ * gap longer than the rest of the path. With a = 0 (a solid line) it is just "shown gap".
+ */
+export function dashReveal(a, b, shown, total) {
+  const gap = f(total + 40);
+  if (!(a > 0)) return `${f(shown)} ${gap}`;
+  const period = a + b;
+  let k = Math.floor(shown / period);
+  let rest = shown - k * period;
+  if (rest < 0.05 && k > 0) {
+    // exactly between two dashes: end on the last whole dash (a zero-length dash would draw a dot)
+    k--;
+    rest = a;
+  }
+  return `${f(a)} ${f(b)} `.repeat(k) + `${f(Math.min(rest, a))} ${gap}`;
+}
 
 /**
  * Flatten SVG path data (M L H V Q C Z, absolute or relative: what roundedPath/smoothPath and the scenes
@@ -208,16 +228,19 @@ export function segment(root, o = {}) {
     if (world) world.after(svg);
     else stage.prepend(svg);
   }
-  const defs = svg.querySelector(':scope > defs') || make('defs', {}, null);
-  if (!defs.parentNode) svg.prepend(defs);
-  const mask = make('mask', { id: `${id}-m`, maskUnits: 'userSpaceOnUse' }, defs);
-  const reveal = make('path', { class: 'thread-reveal' }, mask);
   const group = make('g', { class: 'thread-group', 'data-thread': id }, svg);
-  const path = make('path', { class: `thread ${o.className || ''}`.trim(), mask: `url(#${id}-m)` }, group);
+  const path = make('path', { class: `thread ${o.className || ''}`.trim() }, group);
+  if (ownSvg) geom.track(stage);
 
   let samples = new Float32Array(0);
   let n = 0;
   let lastKey = '';
+  // the dash pattern (px along the path) and what the path was last drawn with
+  let dashA = 0;
+  let dashB = 0;
+  let dashFull = 'none';
+  let lastDash = null;
+  let lastVis = null;
   let W = 1;
   let H = 1;
   let st = null;
@@ -230,7 +253,6 @@ export function segment(root, o = {}) {
     stage,
     svg,
     path,
-    reveal,
     group,
     length: 0,
     leadEnd: 0,
@@ -284,24 +306,21 @@ export function segment(root, o = {}) {
     return p.map(([x, y]) => [x * W, y * H]);
   }
 
-  function rebuild() {
-    if (space === 'stage') {
+  /**
+   * Rebuild the geometry. keepSize: the stage has not changed size since the last rebuild (a scene
+   * re-routing its path mid-frame), so skip the layout read.
+   */
+  function rebuild(keepSize) {
+    if (keepSize === true && n) {
+      // same box: only the path changes
+    } else if (space === 'stage') {
       W = Math.max(1, stage.clientWidth);
       H = Math.max(1, stage.clientHeight);
       if (ownSvg) svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-      // generous bounds: segments may wander far outside the stage box (wide routes, chase cams)
-      mask.setAttribute('x', -W * MASK_PAD);
-      mask.setAttribute('y', -H * MASK_PAD);
-      mask.setAttribute('width', W * (2 * MASK_PAD + 1));
-      mask.setAttribute('height', H * (2 * MASK_PAD + 1));
     } else {
       const vb = svg.viewBox.baseVal;
       W = vb && vb.width ? vb.width : svg.clientWidth || 1;
       H = vb && vb.height ? vb.height : svg.clientHeight || 1;
-      mask.setAttribute('x', (vb?.x || 0) - W * MASK_PAD);
-      mask.setAttribute('y', (vb?.y || 0) - H * MASK_PAD);
-      mask.setAttribute('width', W * (2 * MASK_PAD + 1));
-      mask.setAttribute('height', H * (2 * MASK_PAD + 1));
     }
     let d = o.d;
     if (typeof d === 'function') d = d(W, H, seg);
@@ -320,10 +339,12 @@ export function segment(root, o = {}) {
     }
     lastKey = key;
     path.setAttribute('d', d);
-    reveal.setAttribute('d', d);
     path.style.strokeWidth = w;
-    path.setAttribute('stroke-dasharray', o.dash ?? T.dash(w));
-    reveal.style.strokeWidth = w + 6;
+    dashFull = o.dash ?? T.dash(w);
+    const parts = dashFull === 'none' ? [] : String(dashFull).split(/[\s,]+/).map(Number);
+    dashA = parts[0] > 0 ? parts[0] : 0;
+    dashB = parts.length > 1 && parts[1] >= 0 ? parts[1] : dashA;
+    lastDash = null;
     // resample the flattened path at even arc lengths (pure JS, no DOM path walks)
     const fl = flatten(d);
     seg.length = fl.length;
@@ -348,8 +369,15 @@ export function segment(root, o = {}) {
   function draw() {
     const p = seg.progress;
     const L = seg.length;
-    path.style.visibility = p > 0.0005 ? '' : 'hidden';
-    reveal.style.strokeDasharray = `${f(p * L)} ${f(L + 40)}`;
+    const vis = p > 0.0005;
+    if (vis !== lastVis) {
+      lastVis = vis;
+      path.style.visibility = vis ? '' : 'hidden';
+    }
+    if (!vis) return;
+    // all of it: the plain pattern; otherwise the pattern over the drawn length only
+    const dash = p >= 0.9995 ? dashFull : dashReveal(dashA, dashB, p * L, L);
+    if (dash !== lastDash) path.setAttribute('stroke-dasharray', (lastDash = dash));
   }
 
   /** Point at fraction p of the length, in the svg's own units: { x, y, angle } (angle in degrees). */
@@ -369,8 +397,9 @@ export function segment(root, o = {}) {
   function screenAt(p) {
     const pt = pointAt(p);
     if (space === 'stage' && ownSvg) {
-      const r = svg.getBoundingClientRect();
-      return { x: r.left + (pt.x * r.width) / W, y: r.top + (pt.y * r.height) / H, angle: pt.angle };
+      // the layer fills its stage: the stage's cached box and the scroll position place the point
+      const b = geom.box(stage);
+      return { x: b.left + (pt.x * b.width) / W, y: geom.viewTop(stage) + (pt.y * b.height) / H, angle: pt.angle };
     }
     const m = path.getScreenCTM();
     if (!m) return { x: -999, y: -999, angle: pt.angle };
@@ -400,8 +429,9 @@ export function segment(root, o = {}) {
   }
 
   function updateLead() {
-    const r = stage.getBoundingClientRect();
-    const y = (line * window.innerHeight - r.top) / (r.height || 1);
+    // from the cached stage box and scroll position: no layout read in the frame
+    const b = geom.box(stage);
+    const y = (line * geom.vh() - geom.viewTop(stage)) / (b.height || 1);
     seg._lead = Math.min(seg.leadEnd, progressAtY(y));
     draw();
   }
@@ -455,7 +485,6 @@ export function segment(root, o = {}) {
 
   function destroy() {
     st?.kill();
-    mask.remove();
     group.remove();
     if (ownSvg) svg.remove();
     const i = segments.indexOf(seg);

@@ -124,19 +124,24 @@ export function init(ctx) {
     const s = (34 * unitPx()) / 16; // the static fix is r=17 logo units; the traveler is 16px
     return Math.max(1, Math.min(2.4, s));
   };
+  // per frame: the mark's matrix from geom's cache (measured once per refresh), not a layout read
+  const dotAt = ctx.geom.svgMapper(mark, stage);
   traveler.follow(() => {
     if (dot.u >= 1) return null; // on the thread now: auto mode follows its head
     const [x, y] = polyAt(DOT_PATH, dot.u);
-    return toScreen(x, y);
+    return dotAt(x, y);
   });
 
   // ------------------------------------------------------------ start states
   hud.blank();
   const split = fx.split(nameText, { type: 'chars', mask: 'chars' });
+  // the letters rise condensed (wdth 62) and widen to the wordmark's own width (100): see fx.kinetic
+  const kin = fx.kinetic(split.chars, { from: tokens.text.wdthFrom, to: 100, weight: 900 });
   gsap.set([mark, nameText], { opacity: 1 });
   gsap.set(pinPath, { drawSVG: '0% 0%' });
   gsap.set(routeReveal, { drawSVG: '0% 0%', visibility: 'hidden' });
-  gsap.set(split.chars, { yPercent: tokens.text.yFrom, '--wdth': tokens.text.wdthFrom });
+  gsap.set(split.chars, { yPercent: tokens.text.yFrom, ...kin.from });
+  kin.reflow();
   gsap.set([formerly, lines, actions], { opacity: 0, y: 12 });
   gsap.set(traveler.dot, { scale: 0 });
 
@@ -149,7 +154,7 @@ export function init(ctx) {
     paused: true,
     onComplete() {
       introDone = true;
-      split.chars.forEach((c) => c.style.removeProperty('--wdth'));
+      kin.reflow();
       resolveReady();
     },
   });
@@ -166,7 +171,7 @@ export function init(ctx) {
       null,
       1.3,
     )
-    .to(split.chars, { yPercent: 0, '--wdth': 100, duration: 0.9, ease: 'expo.out', stagger: 0.035 }, 1.3)
+    .to(split.chars, { yPercent: 0, ...kin.to, duration: 0.9, ease: 'expo.out', stagger: 0.035 }, 1.3)
     .to([formerly, lines, actions], { opacity: 1, y: 0, duration: 0.6, stagger: 0.08 }, 1.8);
   intro.play();
 
@@ -184,7 +189,10 @@ export function init(ctx) {
     if (!b) return [0, -200];
     return [(b.left + b.width / 2 - c.x) / unitPx(), (b.top + b.height * 0.4 - (c.y - top)) / unitPx()];
   };
-  tl.fromTo(name, { '--wdth': 100, x: 0 }, { '--wdth': 125, x: () => -0.6 * exit.length(), duration: 1, ease: 'none', ...noIR }, 0)
+  // the name stretches as it leaves (wdth 100 -> 125): a horizontal scale of its own layer, from its left edge
+  const stretch = fx.wdthRatio(125, 100, 900);
+  gsap.set(name, { transformOrigin: '0% 50%' });
+  tl.fromTo(name, { scaleX: 1, x: 0 }, { scaleX: stretch, x: () => -0.6 * exit.length(), duration: 1, ease: 'none', ...noIR }, 0)
     .fromTo([formerly, lines, actions], { opacity: 1, y: 0 }, { opacity: 0, y: -16, duration: 0.24, stagger: 0.03, ease: 'power1.in', ...noIR }, 0)
     .fromTo(dot, { u: 0 }, { u: 1, duration: 0.4, ease: 'power1.inOut', ...noIR }, 0.05)
     .fromTo(traveler.dot, { scale: () => fixScale() }, { scale: 1, duration: 0.22, ease: 'power1.inOut', ...noIR }, 0.05)
